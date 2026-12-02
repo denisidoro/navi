@@ -101,6 +101,8 @@ In addition, it's possible to forward the following parameters to `fzf`:
 | `--preview <bash_code>`      |
 | `--preview-window <text>`    |
 
+A flag that does not take a value, such as `--no-sort` or `--tac`, is forwarded to the finder as well.
+
 ### Variable dependency
 
 Pre-Defined variables can refer other pre-defined variables in two different ways, an implicit and explicit way.

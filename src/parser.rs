@@ -10,7 +10,19 @@ lazy_static! {
     pub static ref VAR_LINE_REGEX: Regex = Regex::new(r"^\$\s*([^:]+):(.*)").expect("Invalid regex");
 }
 
+fn require_flag_value<I>(flag: &str, iter: &mut std::iter::Peekable<I>) -> Result<String>
+where
+    I: Iterator<Item = String>,
+{
+    iter.next()
+        .ok_or_else(|| anyhow!("No value provided for the flag `{}`", flag))
+}
+
 fn parse_opts(text: &str) -> Result<FinderOpts> {
+    parse_opts_inner(text).context("Failed to parse finder options")
+}
+
+fn parse_opts_inner(text: &str) -> Result<FinderOpts> {
     let mut multi = false;
     let mut prevent_extra = false;
 
@@ -18,61 +30,67 @@ fn parse_opts(text: &str) -> Result<FinderOpts> {
 
     let parts = shellwords::split(text).map_err(|_| anyhow!("Given options are missing a closing quote"))?;
 
-    parts
-        .into_iter()
-        .filter(|part| {
-            // We'll take parts in pairs of 2: (argument, value). Flags don't have a value tho, so we filter and handle them beforehand.
-            match part.as_str() {
-                "--multi" => {
-                    multi = true;
-                    false
-                }
-                "--prevent-extra" => {
-                    prevent_extra = true;
-                    false
-                }
-                "--expand" => {
-                    opts.map = Some(format!("{} fn map::expand", fs::exe_string()));
-                    false
-                }
-                _ => true,
+    // Boolean navi flags are not fzf options and are handled on their own.
+    // `--expand` is applied before `--map`, so an explicit `--map` still wins.
+    let mut remaining = Vec::new();
+    for part in parts {
+        match part.as_str() {
+            "--multi" => multi = true,
+            "--prevent-extra" => prevent_extra = true,
+            "--expand" => opts.map = Some(format!("{} fn map::expand", fs::exe_string())),
+            _ => remaining.push(part),
+        }
+    }
+
+    // Flags the finder accepts without a value (`--no-sort`, `--tac`, ...).
+    // Pairing every token with the next one treated these as missing values and
+    // aborted the rest of the cheatsheet (#847).
+    let mut passthrough = Vec::new();
+    let mut iter = remaining.into_iter().peekable();
+    while let Some(flag) = iter.next() {
+        match flag.as_str() {
+            "--headers" | "--header-lines" => {
+                let value = require_flag_value(&flag, &mut iter)?;
+                opts.header_lines = value
+                    .parse::<u8>()
+                    .context("Value for `--headers` is invalid u8")?;
             }
-        })
-        .collect::<Vec<_>>()
-        .chunks(2)
-        .try_for_each(|flag_and_value| {
-            if let [flag, value] = flag_and_value {
-                match flag.as_str() {
-                    "--headers" | "--header-lines" => {
-                        opts.header_lines = value
-                            .parse::<u8>()
-                            .context("Value for `--headers` is invalid u8")?
-                    }
-                    "--column" => {
-                        opts.column = Some(
-                            value
-                                .parse::<u8>()
-                                .context("Value for `--column` is invalid u8")?,
-                        )
-                    }
-                    "--map" => opts.map = Some(value.to_string()),
-                    "--delimiter" => opts.delimiter = Some(value.to_string()),
-                    "--query" => opts.query = Some(value.to_string()),
-                    "--filter" => opts.filter = Some(value.to_string()),
-                    "--preview" => opts.preview = Some(value.to_string()),
-                    "--preview-window" => opts.preview_window = Some(value.to_string()),
-                    "--header" => opts.header = Some(value.to_string()),
-                    "--fzf-overrides" => opts.overrides = Some(value.to_string()),
-                    _ => (),
-                }
-                Ok(())
-            } else if let [flag] = flag_and_value {
-                Err(anyhow!("No value provided for the flag `{}`", flag))
-            } else {
-                unreachable!() // Chunking by 2 allows only for tuples of 1 or 2 items...
+            "--column" => {
+                let value = require_flag_value(&flag, &mut iter)?;
+                opts.column = Some(
+                    value
+                        .parse::<u8>()
+                        .context("Value for `--column` is invalid u8")?,
+                );
             }
-        })
-        .context("Failed to parse finder options")?;
+            "--map" => opts.map = Some(require_flag_value(&flag, &mut iter)?),
+            "--delimiter" => opts.delimiter = Some(require_flag_value(&flag, &mut iter)?),
+            "--query" => opts.query = Some(require_flag_value(&flag, &mut iter)?),
+            "--filter" => opts.filter = Some(require_flag_value(&flag, &mut iter)?),
+            "--preview" => opts.preview = Some(require_flag_value(&flag, &mut iter)?),
+            "--preview-window" => opts.preview_window = Some(require_flag_value(&flag, &mut iter)?),
+            "--header" => opts.header = Some(require_flag_value(&flag, &mut iter)?),
+            "--fzf-overrides" => opts.overrides = Some(require_flag_value(&flag, &mut iter)?),
+            other if other.starts_with('-') => {
+                // Unknown option followed by a non-flag token: keep ignoring both.
+                // A lone flag is a valueless finder option and must be forwarded.
+                if iter.peek().is_some_and(|next| !next.starts_with('-')) {
+                    iter.next();
+                } else {
+                    passthrough.push(flag);
+                }
+            }
+            other => return Err(anyhow!("No value provided for the flag `{}`", other)),
+        }
+    }
+
+    if !passthrough.is_empty() {
+        let extra = passthrough.join(" ");
+        opts.overrides = Some(match opts.overrides.take() {
+            Some(existing) if !existing.trim().is_empty() => format!("{existing} {extra}"),
+            _ => extra,
+        });
+    }
 
     let suggestion_type = match (multi, prevent_extra) {
         (true, _) => SuggestionType::MultipleSelections, // multi wins over prevent-extra
@@ -375,5 +393,102 @@ mod tests {
         let (_, _, command_options) = parse_variable_line("$ title: echo titles --- --query test").unwrap();
 
         assert_eq!(command_options.unwrap().query.as_deref(), Some("test"));
+    }
+
+    fn overrides_include(opts: &FinderOpts, flag: &str) -> bool {
+        opts.overrides
+            .as_deref()
+            .unwrap_or("")
+            .split_whitespace()
+            .any(|part| part == flag)
+    }
+
+    /// A valueless finder flag such as `--no-sort` must not abort parsing.
+    /// Otherwise every cheat that follows that variable line disappears (#847).
+    #[test]
+    fn valueless_fzf_flag_keeps_following_snippet() {
+        let cheat = "\
+% test
+$ a: echo \"123\" --- --no-sort
+# test
+echo <a>
+";
+        let mut output = Vec::new();
+        let (command, overrides) = {
+            let mut parser = Parser::new(&mut output, false);
+            parser
+                .read_lines(
+                    cheat.lines().map(|line| Ok(line.to_string())),
+                    "test.cheat",
+                    Some(0),
+                )
+                .unwrap();
+
+            let (command, opts) = parser
+                .variables
+                .get_suggestion("test", "a")
+                .expect("variable suggestion")
+                .clone();
+            let opts = opts.expect("finder opts");
+            (command, opts.overrides)
+        };
+
+        let text = String::from_utf8(output).unwrap();
+        assert!(
+            text.contains("echo <a>"),
+            "snippet after a --no-sort variable was dropped: {text:?}"
+        );
+        assert_eq!(command.trim(), "echo \"123\"");
+        assert!(
+            overrides
+                .as_deref()
+                .unwrap_or("")
+                .split_whitespace()
+                .any(|part| part == "--no-sort"),
+            "expected --no-sort to be forwarded, got {overrides:?}"
+        );
+    }
+
+    #[test]
+    fn valueless_fzf_flag_does_not_swallow_next_option() {
+        let (_, _, command_options) =
+            parse_variable_line("$ a: echo 123 --- --no-sort --header pick").unwrap();
+        let opts = command_options.unwrap();
+        assert_eq!(opts.header.as_deref(), Some("pick"));
+        assert!(
+            overrides_include(&opts, "--no-sort"),
+            "expected --no-sort to be forwarded, got {:?}",
+            opts.overrides
+        );
+    }
+
+    #[test]
+    fn valueless_flag_is_kept_alongside_fzf_overrides() {
+        let (_, _, command_options) =
+            parse_variable_line("$ a: echo 123 --- --fzf-overrides '--tac' --no-sort").unwrap();
+        let opts = command_options.unwrap();
+        assert!(overrides_include(&opts, "--tac"), "{:?}", opts.overrides);
+        assert!(overrides_include(&opts, "--no-sort"), "{:?}", opts.overrides);
+    }
+
+    #[test]
+    fn value_flag_still_requires_a_value() {
+        let err = parse_variable_line("$ a: echo 123 --- --header").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("No value provided for the flag `--header`"), "{msg}");
+    }
+
+    #[test]
+    fn unknown_option_with_value_is_still_ignored() {
+        let (_, _, command_options) =
+            parse_variable_line("$ a: echo 123 --- --not-a-real-option something --query q").unwrap();
+        let opts = command_options.unwrap();
+        assert_eq!(opts.query.as_deref(), Some("q"));
+        assert!(
+            !overrides_include(&opts, "--not-a-real-option"),
+            "{:?}",
+            opts.overrides
+        );
+        assert!(!overrides_include(&opts, "something"), "{:?}", opts.overrides);
     }
 }
