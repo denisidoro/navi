@@ -51,6 +51,31 @@ fn parse(out: Output, opts: Opts) -> Result<String> {
 }
 
 impl FinderChoice {
+    fn add_key_bindings(&self, command: &mut Command, suggestion_type: SuggestionType) {
+        let mut bindings = String::from("ctrl-j:down,ctrl-k:up");
+        let expected_keys = match suggestion_type {
+            SuggestionType::SnippetSelection => Some("ctrl-y,ctrl-o,enter"),
+            SuggestionType::SingleRecommendation => Some("tab,enter"),
+            SuggestionType::MultipleSelections => {
+                bindings.push_str(",ctrl-r:toggle-all");
+                None
+            }
+            _ => None,
+        };
+
+        if let Some(keys) = expected_keys {
+            command.args(["--expect", keys]);
+            // Recent skim releases require accept() bindings to print the key name.
+            if matches!(self, Self::Skim) {
+                for key in keys.split(',') {
+                    bindings.push_str(&format!(",{key}:accept({key})"));
+                }
+            }
+        }
+
+        command.args(["--bind", &bindings]);
+    }
+
     fn check_fzf_version() -> Option<(u32, u32, u32)> {
         let output = Command::new("fzf").arg("--version").output().ok()?.stdout;
         let version_string = String::from_utf8(output).ok()?;
@@ -102,12 +127,6 @@ impl FinderChoice {
             _ => 2,
         };
 
-        let bindings = if opts.suggestion_type == SuggestionType::MultipleSelections {
-            ",ctrl-r:toggle-all"
-        } else {
-            ""
-        };
-
         command.args([
             "--preview",
             "",
@@ -116,10 +135,9 @@ impl FinderChoice {
             "--delimiter",
             deser::terminal::DELIMITER.to_string().as_str(),
             "--ansi",
-            "--bind",
-            format!("ctrl-j:down,ctrl-k:up{bindings}").as_str(),
             "--exact",
         ]);
+        self.add_key_bindings(&mut command, opts.suggestion_type);
 
         if !opts.show_all_columns {
             command.args(["--with-nth", "1,2,3"]);
@@ -140,11 +158,8 @@ impl FinderChoice {
                     command.args(["--print-query", "--no-select-1"]);
                 };
             }
-            SuggestionType::SnippetSelection => {
-                command.args(["--expect", "ctrl-y,ctrl-o,enter"]);
-            }
             SuggestionType::SingleRecommendation => {
-                command.args(["--print-query", "--expect", "tab,enter"]);
+                command.arg("--print-query");
             }
             _ => {}
         }
@@ -229,5 +244,47 @@ impl FinderChoice {
 
         let output = parse(out, finder_opts).context("Unable to get output")?;
         Ok((output, return_value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_key_bindings() {
+        for (finder, suggestion_type, keys, bindings) in [
+            (
+                FinderChoice::Skim,
+                SuggestionType::SnippetSelection,
+                "ctrl-y,ctrl-o,enter",
+                "ctrl-j:down,ctrl-k:up,ctrl-y:accept(ctrl-y),ctrl-o:accept(ctrl-o),enter:accept(enter)",
+            ),
+            (
+                FinderChoice::Skim,
+                SuggestionType::SingleRecommendation,
+                "tab,enter",
+                "ctrl-j:down,ctrl-k:up,tab:accept(tab),enter:accept(enter)",
+            ),
+            (
+                FinderChoice::Fzf,
+                SuggestionType::SnippetSelection,
+                "ctrl-y,ctrl-o,enter",
+                "ctrl-j:down,ctrl-k:up",
+            ),
+            (
+                FinderChoice::Fzf,
+                SuggestionType::SingleRecommendation,
+                "tab,enter",
+                "ctrl-j:down,ctrl-k:up",
+            ),
+        ] {
+            let mut command = Command::new("finder");
+            finder.add_key_bindings(&mut command, suggestion_type);
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                ["--expect", keys, "--bind", bindings],
+            );
+        }
     }
 }
