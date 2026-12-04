@@ -97,7 +97,11 @@ release() {
   if is_windows "$env_target"; then
     ### If our target is windows, we can simply zip our executable
     ### since having tar is not the norm and neither the default
-    zip -r "navi.zip" "navi.exe"
+    if command -v zip > /dev/null; then
+      zip -r "navi.zip" "navi.exe"
+    else
+      powershell -NoProfile -Command "Compress-Archive -Path navi.exe -DestinationPath navi.zip"
+    fi
 
     ### We export a CI/CD variable to be used later in the pipeline
     echo "EXTENSION=zip" >> $GITHUB_OUTPUT

@@ -32,6 +32,11 @@ jobs:
             target: aarch64-unknown-linux-gnu
           - os: macos-latest
             target: aarch64-apple-darwin
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
     steps:
       ### We're checking out the repository at the triggered ref
       - uses: actions/checkout@v4
