@@ -85,6 +85,20 @@ jobs:
       - name: Run bash tests
         run: ./tests/run
 
+  test-windows:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm]
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v4
+
+      - name: Run cargo test
+        run: cargo test
+
   lints:
     name: Lints
     runs-on: ubuntu-latest

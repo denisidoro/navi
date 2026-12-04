@@ -262,9 +262,9 @@ mod tests {
     #[test]
     fn splitting_of_dirs_param_may_not_contain_empty_items() {
         // Trailing colon indicates potential extra path. Split returns an empty item for it. This empty item should be filtered away, which is what this test checks.
-        let given_path_config = "SOME_PATH:ANOTHER_PATH:";
+        let given_path_config = ["SOME_PATH", "ANOTHER_PATH", ""].join(JOIN_SEPARATOR);
 
-        let found_paths = paths_from_path_param(given_path_config);
+        let found_paths = paths_from_path_param(&given_path_config);
 
         let mut expected_paths = vec!["SOME_PATH", "ANOTHER_PATH"].into_iter();
 
