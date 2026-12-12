@@ -15,6 +15,34 @@ fn query_with_override(query: Option<String>, query_override: Option<String>) ->
     query_override.or(query)
 }
 
+/// Runs a variable's suggestion command and returns its output.
+///
+/// A variable line may contain only finder options and no command, e.g.
+/// `$ var: --- --header "..."`. In that case there is nothing to run, but
+/// the finder still needs a (blank) line of input for the prompt -- and its
+/// header -- to be shown, matching what an explicit `echo ""` command
+/// would produce.
+fn run_suggestion_command(suggestion_command: &str) -> Result<String> {
+    if suggestion_command.trim().is_empty() {
+        return Ok('\n'.to_string());
+    }
+
+    let mut cmd = shell::out();
+    cmd.stdout(Stdio::piped()).arg(suggestion_command);
+    debug!(?cmd);
+    let child = cmd
+        .spawn()
+        .map_err(|e| ShellSpawnError::new(suggestion_command, e))?;
+
+    String::from_utf8(
+        child
+            .wait_with_output()
+            .context("Failed to wait and collect output from bash")?
+            .stdout,
+    )
+    .context("Suggestions are invalid utf8")
+}
+
 fn prompt_finder(
     variable_name: &str,
     suggestion: Option<&Suggestion>,
@@ -44,20 +72,7 @@ fn prompt_finder(
             }
         }
 
-        let mut cmd = shell::out();
-        cmd.stdout(Stdio::piped()).arg(suggestion_command);
-        debug!(?cmd);
-        let child = cmd
-            .spawn()
-            .map_err(|e| ShellSpawnError::new(suggestion_command, e))?;
-
-        let text = String::from_utf8(
-            child
-                .wait_with_output()
-                .context("Failed to wait and collect output from bash")?
-                .stdout,
-        )
-        .context("Suggestions are invalid utf8")?;
+        let text = run_suggestion_command(suggestion_command)?;
 
         (text, suggestion_opts)
     } else {
@@ -266,7 +281,15 @@ pub fn act(
 
 #[cfg(test)]
 mod tests {
-    use super::query_with_override;
+    use super::{query_with_override, run_suggestion_command};
+
+    #[test]
+    fn empty_suggestion_command_yields_blank_line() {
+        // `$ var: --- --header "..."` has no command; the finder should
+        // still receive a blank line, as with an explicit `echo ""`.
+        assert_eq!(run_suggestion_command("").unwrap(), "\n");
+        assert_eq!(run_suggestion_command("   ").unwrap(), "\n");
+    }
 
     #[test]
     fn preserves_query_without_override() {

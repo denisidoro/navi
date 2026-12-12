@@ -371,6 +371,15 @@ mod tests {
     }
 
     #[test]
+    fn parses_variable_with_only_finder_options() {
+        let (variable, command, command_options) =
+            parse_variable_line("$ package-file: --- --header \"exact match\"").unwrap();
+        assert_eq!(variable, "package-file");
+        assert!(command.trim().is_empty());
+        assert_eq!(command_options.unwrap().header.as_deref(), Some("exact match"));
+    }
+
+    #[test]
     fn parses_variable_query() {
         let (_, _, command_options) = parse_variable_line("$ title: echo titles --- --query test").unwrap();
 
