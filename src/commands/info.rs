@@ -46,7 +46,7 @@ impl Runnable for Input {
             Info::CheatsPath => println!("{}", &filesystem::default_cheat_pathbuf()?.to_string()),
             Info::ConfigPath => println!("{}", &filesystem::default_config_pathbuf()?.to_string()),
 
-            // Here should be the default values (computed at compile time)
+            // Resolve defaults at runtime. The filesystem helpers may use paths baked into the binary.
             Info::DefaultCheatsPath => println!("{}", &filesystem::default_cheat_pathbuf()?.to_string()),
             Info::DefaultConfigPath => println!("{}", &filesystem::default_config_pathbuf()?.to_string()),
         }
