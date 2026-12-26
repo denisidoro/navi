@@ -18,6 +18,7 @@ mod post;
 #[derive(Debug, Clone, Copy, Deserialize, ValueEnum)]
 pub enum FinderChoice {
     Fzf,
+    FzfTmux,
     Skim,
 }
 
@@ -27,6 +28,7 @@ impl FromStr for FinderChoice {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "fzf" => Ok(FinderChoice::Fzf),
+            "fzf-tmux" => Ok(FinderChoice::FzfTmux),
             "skim" => Ok(FinderChoice::Skim),
             _ => Err("no match"),
         }
@@ -65,16 +67,8 @@ impl FinderChoice {
         }
     }
 
-    pub fn call<F, R>(&self, finder_opts: Opts, stdin_fn: F) -> Result<(String, R)>
-    where
-        F: Fn(&mut dyn Write) -> Result<R>,
-    {
-        let finder_str = match self {
-            Self::Fzf => "fzf",
-            Self::Skim => "sk",
-        };
-
-        if let Self::Fzf = self {
+    fn ensure_compatible_version(&self) {
+        if matches!(self, Self::Fzf | Self::FzfTmux) {
             if let Some((major, minor, patch)) = Self::check_fzf_version() {
                 if (major, minor, patch)
                     < (
@@ -93,9 +87,19 @@ impl FinderChoice {
                 }
             }
         }
+    }
 
-        let mut command = Command::new(finder_str);
-        let opts = finder_opts.clone();
+    fn command(&self, opts: Opts) -> Result<Command> {
+        let mut command = match self {
+            Self::Fzf => Command::new("fzf"),
+            Self::FzfTmux => {
+                let mut command = Command::new("fzf-tmux");
+                command.args(["-p", "80%", "--"]);
+                command
+            }
+            Self::Skim => Command::new("sk"),
+        };
+        let is_fzf = matches!(self, Self::Fzf | Self::FzfTmux);
 
         let preview_height = match self {
             FinderChoice::Skim => 3,
@@ -125,10 +129,8 @@ impl FinderChoice {
             command.args(["--with-nth", "1,2,3"]);
         }
 
-        if !opts.prevent_select1 {
-            if let Self::Fzf = self {
-                command.arg("--select-1");
-            }
+        if !opts.prevent_select1 && is_fzf {
+            command.arg("--select-1");
         }
 
         match opts.suggestion_type {
@@ -136,7 +138,7 @@ impl FinderChoice {
                 command.arg("--multi");
             }
             SuggestionType::Disabled => {
-                if let Self::Fzf = self {
+                if is_fzf {
                     command.args(["--print-query", "--no-select-1"]);
                 };
             }
@@ -190,6 +192,15 @@ impl FinderChoice {
                 });
         }
 
+        Ok(command)
+    }
+
+    pub fn call<F, R>(&self, finder_opts: Opts, stdin_fn: F) -> Result<(String, R)>
+    where
+        F: Fn(&mut dyn Write) -> Result<R>,
+    {
+        self.ensure_compatible_version();
+        let mut command = self.command(finder_opts.clone())?;
         command
             .env("SHELL", CONFIG.finder_shell())
             .stdin(Stdio::piped())
@@ -202,14 +213,14 @@ impl FinderChoice {
             Ok(x) => x,
             Err(_) => {
                 let repo = match self {
-                    Self::Fzf => "https://github.com/junegunn/fzf",
+                    Self::Fzf | Self::FzfTmux => "https://github.com/junegunn/fzf",
                     Self::Skim => "https://github.com/lotabout/skim",
                 };
                 eprintln!(
                     "navi was unable to call {cmd}.
                 Please make sure it's correctly installed.
                 Refer to {repo} for more info.",
-                    cmd = &finder_str,
+                    cmd = command.get_program().to_string_lossy(),
                     repo = repo
                 );
                 process::exit(33)
@@ -229,5 +240,29 @@ impl FinderChoice {
 
         let output = parse(out, finder_opts).context("Unable to get output")?;
         Ok((output, return_value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fzf_tmux_forwards_fzf_options_after_popup_arguments() {
+        let opts = Opts {
+            suggestion_type: SuggestionType::SnippetSelection,
+            prevent_select1: false,
+            query: Some("git status".into()),
+            overrides: Some("-d :".into()),
+            ..Default::default()
+        };
+        let finder = "fzf-tmux".parse::<FinderChoice>().unwrap();
+        let popup = finder.command(opts.clone()).unwrap();
+        let fzf = FinderChoice::Fzf.command(opts).unwrap();
+
+        assert_eq!(popup.get_program(), "fzf-tmux");
+        let mut args = popup.get_args();
+        assert!(args.by_ref().take(3).eq(["-p", "80%", "--"]));
+        assert!(args.eq(fzf.get_args()));
     }
 }
