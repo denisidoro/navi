@@ -153,6 +153,11 @@ style:
 
 ### Overriding fzf options
 
+In a small tmux pane, use `navi --finder fzf-tmux` to open the finder in a popup
+covering 80% of the window. This requires tmux 3.2 or newer and the `fzf-tmux`
+script distributed with fzf. To make this permanent, set `finder.command` to
+`fzf-tmux` in your config. Outside tmux, the script runs fzf directly.
+
 You can override fzf options for two different cases:
 
 - During the cheats selection
