@@ -26,7 +26,6 @@ _navi_widget() {
       previous_output="$input"
    fi
 
-   zle kill-whole-line
    LBUFFER="${previous_output}"
    region_highlight=("P0 100 bold")
    zle redisplay

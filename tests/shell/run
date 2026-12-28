@@ -274,6 +274,35 @@ case::prefix_preserved() {
    return "$rc"
 }
 
+# Zsh expands the text before the cursor without discarding the rest of the line.
+case::suffix_preserved() {
+   local session
+   session="$(shell::start zsh "suffix")" || return 1
+
+   shell::type "$session" 'ping | tr a-z A-Z'
+   shell::keys "$session" C-a Right Right Right Right
+   shell::trigger "$session"
+
+   local rc=0
+   if ! shell::wait_for "$session" 'echo "NAVI_TEST::ping_ok::END" \| tr a-z A-Z'; then
+      log::error "[zsh] right-hand side of the pipe did not survive the replacement"
+      shell::pane "$session" 1>&2
+      rc=1
+   fi
+
+   if [ "$rc" -eq 0 ]; then
+      shell::enter "$session"
+      if ! shell::wait_for "$session" '^NAVI_TEST::PING_OK::END$'; then
+         log::error "[zsh] the preserved pipeline did not run"
+         shell::pane "$session" 1>&2
+         rc=1
+      fi
+   fi
+
+   shell::stop "$session"
+   return "$rc"
+}
+
 # ----- runner ---------------------------------------------------------
 
 cd "$NAVI_HOME"
@@ -302,6 +331,9 @@ for shell in bash zsh fish; do
    test::set_suite "${shell} regressions"
    test::run "multiline_snippet (#1010)" case::multiline_preserved "$shell"
    test::run "pipe_prefix (#1017)"       case::prefix_preserved    "$shell"
+   if [ "$shell" = "zsh" ]; then
+      test::run "pipe_suffix" case::suffix_preserved
+   fi
 
    # bash's widget always opens the picker, so it has neither a --best-match
    # shortcut to skip nor a second-press escape hatch out of one.
